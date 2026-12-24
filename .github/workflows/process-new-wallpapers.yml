@@ -1,0 +1,119 @@
+name: Process New PC Wallpapers
+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - "new/**"
+      - "!new/.gitkeep"
+      - "!new/README.md"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: wallwidgy-pc-index
+  cancel-in-progress: false
+
+jobs:
+  index:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+
+    steps:
+      - name: Sparse checkout repo (skips downloading 2+ GB of existing images)
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+          filter: blob:none
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /main.py
+            /requirements.txt
+            /index.json
+            /new/**
+
+      - name: Check for pending images in new/
+        id: check
+        shell: bash
+        run: |
+          count=$(find new -type f \( -iname '*.jpg' -o -iname '*.jpeg' -o -iname '*.png' -o -iname '*.webp' -o -iname '*.bmp' -o -iname '*.heic' -o -iname '*.heif' -o -iname '*.avif' \) | wc -l)
+          if [ "$count" -eq 0 ]; then
+            echo "has_files=false" >> "$GITHUB_OUTPUT"
+            echo "No images waiting in new/."
+          else
+            echo "has_files=true" >> "$GITHUB_OUTPUT"
+            echo "Found $count image(s) to process."
+          fi
+
+      - name: Set up Python
+        if: steps.check.outputs.has_files == 'true'
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: Install dependencies
+        if: steps.check.outputs.has_files == 'true'
+        run: pip install -r requirements.txt
+
+      - name: Process and index new wallpapers
+        if: steps.check.outputs.has_files == 'true'
+        env:
+          GEMINI_API_KEYS: ${{ secrets.GEMINI_API_KEYS }}
+          GEMINI_MODEL: gemini-3.1-flash-lite
+          FORCE_IPV4: "0"
+          IMAGES_PER_REQUEST: "12"
+          REQUESTS_PER_MINUTE: "10"
+          REQUEST_TIMEOUT: "150"
+          ANALYSIS_MAX_PX: "640"
+          ANALYSIS_JPEG_QUALITY: "78"
+          MAIN_FORMAT: webp
+          MAIN_MAX_PX: "3840"
+          MAIN_WEBP_QUALITY: "85"
+          CACHE_MAX_PX: "1920"
+          CACHE_WEBP_QUALITY: "35"
+          IMAGE_WORKERS: "4"
+          MAX_SIZE_MB: "20"
+          CATEGORIES: "#nature,#anime,#art,#abstract,#cars,#architecture,#minimal,#tech,#amoled"
+        run: |
+          if [ -z "$GEMINI_API_KEYS" ]; then
+            echo "ERROR: Add GEMINI_API_KEYS in repo Settings -> Secrets and variables -> Actions."
+            exit 1
+          fi
+          python -u main.py --source new --sync-from-index --delete-source
+
+      - name: Commit updated index, main/, cache/ and remove processed uploads
+        if: steps.check.outputs.has_files == 'true'
+        shell: bash
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+          git add -u -- index.json new
+          if [ -d main ]; then
+            git add --sparse -- main
+          fi
+          if [ -d cache ]; then
+            git add --sparse -- cache
+          fi
+
+          if git diff --cached --quiet; then
+            echo "No changes to commit."
+            exit 0
+          fi
+
+          git commit -m "Auto-index new PC wallpapers [skip ci]"
+
+          for attempt in 1 2 3; do
+            if git push origin HEAD:main; then
+              echo "Pushed cleanly on attempt $attempt."
+              exit 0
+            fi
+            echo "Push failed (attempt $attempt); rebasing and retrying..."
+            git pull --rebase origin main
+            sleep 5
+          done
+          exit 1

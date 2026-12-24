@@ -1,0 +1,2 @@
+# Upload new PC wallpapers into this folder from your phone or browser.
+# GitHub Actions will automatically optimize, tag, index, and move them to main/ + cache/.

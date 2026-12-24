@@ -1,0 +1,19 @@
+# Python cache & virtualenv
+__pycache__/
+*.py[cod]
+*$py.class
+.venv/
+venv/
+
+# Environment & secrets
+.env
+
+# Local SQLite database & temp files
+processed_files.db
+processed_files.db-journal
+processed_files.db-wal
+*.tmp
+
+# OS generated files
+.DS_Store
+Thumbs.db
