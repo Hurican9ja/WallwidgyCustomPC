@@ -6,6 +6,11 @@ on:
       - main
     paths:
       - "index.html"
+      - "manifest.webmanifest"
+      - "sw.js"
+      - "icon.svg"
+      - "icon-192.png"
+      - "icon-512.png"
       - ".github/workflows/deploy-pages.yml"
   workflow_dispatch:
 
@@ -25,7 +30,7 @@ jobs:
       url: ${{ steps.deployment.outputs.page_url }}
     runs-on: ubuntu-latest
     steps:
-      - name: Checkout only index.html (25 KB — avoids 1 GB Pages limit)
+      - name: Checkout only PWA files (~40 KB — avoids 1 GB Pages limit)
         uses: actions/checkout@v4
         with:
           fetch-depth: 1
@@ -33,11 +38,16 @@ jobs:
           sparse-checkout-cone-mode: false
           sparse-checkout: |
             /index.html
+            /manifest.webmanifest
+            /sw.js
+            /icon.svg
+            /icon-192.png
+            /icon-512.png
 
-      - name: Stage static gallery
+      - name: Stage static PWA
         run: |
           mkdir -p _site
-          cp index.html _site/index.html
+          cp index.html manifest.webmanifest sw.js icon.svg icon-192.png icon-512.png _site/
 
       - name: Setup Pages
         uses: actions/configure-pages@v5
