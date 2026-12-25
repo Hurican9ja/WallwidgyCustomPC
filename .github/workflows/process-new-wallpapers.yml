@@ -137,3 +137,42 @@ print("Wrote index-lite.json:", len(out), "items")
             sleep 5
           done
           exit 1
+
+      - name: Set up Node.js for Cloudflare Pages deploy
+        if: success() && (steps.check.outputs.has_files == 'true' || github.event_name == 'workflow_dispatch')
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Deploy cache/ thumbnails and index-lite.json to Cloudflare Pages
+        if: success() && (steps.check.outputs.has_files == 'true' || github.event_name == 'workflow_dispatch')
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CF_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CF_ACCOUNT_ID }}
+        shell: bash
+        run: |
+          if [ -z "$CLOUDFLARE_API_TOKEN" ] || [ -z "$CLOUDFLARE_ACCOUNT_ID" ]; then
+            echo "Skipping Cloudflare Pages deploy: add CF_ACCOUNT_ID and CF_API_TOKEN secrets."
+            exit 0
+          fi
+          git sparse-checkout add '/cache/**'
+          rm -rf dist-thumbs
+          mkdir -p dist-thumbs
+          cp -al cache dist-thumbs/cache
+          if [ -f index-lite.json ]; then
+            cp -f index-lite.json dist-thumbs/index-lite.json
+          fi
+          printf '%s\n' \
+            '/*' \
+            '  Access-Control-Allow-Origin: *' \
+            '/cache/*' \
+            '  Cache-Control: public, max-age=31536000, immutable' \
+            '/index-lite.json' \
+            '  Cache-Control: public, max-age=60, stale-while-revalidate=600' \
+            > dist-thumbs/_headers
+          echo "Deploying $(find dist-thumbs -type f | wc -l) files to mywalls-thumbs-pc..."
+          npx --yes wrangler@4 pages deploy dist-thumbs \
+            --project-name=mywalls-thumbs-pc \
+            --branch=main \
+            --commit-dirty=true \
+            --commit-hash="${GITHUB_SHA}"
