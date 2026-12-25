@@ -85,22 +85,22 @@ jobs:
             exit 1
           fi
           python -u main.py --source new --sync-from-index --delete-source
-          python -c '
-import json, pathlib
-arr = json.loads(pathlib.Path("index.json").read_text("utf-8"))
-out = []
-for it in arr:
-    d = it.get("data") or {}
-    ld = {k: d[k] for k in ("series","art_style","mood","scene_description","environment") if d.get(k) and str(d[k]).strip().lower() not in ("unknown","none","n/a","")}
-    for k in ("character_names","primary_colors","secondary_colors","tags"):
-        v = d.get(k)
-        if isinstance(v, list):
-            c = [x for x in v if x and str(x).strip().lower() not in ("unknown","none","n/a","")]
-            if c: ld[k] = c
-    out.append({"file_name":it.get("file_name",""),"file_cache_name":it.get("file_cache_name",""),"file_main_name":it.get("file_main_name",""),"width":it.get("width",0),"height":it.get("height",0),"timestamp":it.get("timestamp",""),"category":it.get("category",""),"data":ld})
-pathlib.Path("index-lite.json").write_text(json.dumps(out, separators=(",",":"), ensure_ascii=False), "utf-8")
-print("Wrote index-lite.json:", len(out), "items")
-'
+          python - <<'PY'
+          import json, pathlib
+          arr = json.loads(pathlib.Path("index.json").read_text("utf-8"))
+          out = []
+          for it in arr:
+              d = it.get("data") or {}
+              ld = {k: d[k] for k in ("series","art_style","mood","scene_description","environment") if d.get(k) and str(d[k]).strip().lower() not in ("unknown","none","n/a","")}
+              for k in ("character_names","primary_colors","secondary_colors","tags"):
+                  v = d.get(k)
+                  if isinstance(v, list):
+                      c = [x for x in v if x and str(x).strip().lower() not in ("unknown","none","n/a","")]
+                      if c: ld[k] = c
+              out.append({"file_name":it.get("file_name",""),"file_cache_name":it.get("file_cache_name",""),"file_main_name":it.get("file_main_name",""),"width":it.get("width",0),"height":it.get("height",0),"timestamp":it.get("timestamp",""),"category":it.get("category",""),"data":ld})
+          pathlib.Path("index-lite.json").write_text(json.dumps(out, separators=(",",":"), ensure_ascii=False), "utf-8")
+          print("Wrote index-lite.json:", len(out), "items")
+          PY
 
       - name: Commit updated index, main/, cache/ and remove processed uploads
         if: steps.check.outputs.has_files == 'true'
