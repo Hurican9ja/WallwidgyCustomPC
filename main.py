@@ -67,6 +67,41 @@ DB_FILE = BASE_DIR / "processed_files.db"
 SUPPORTED_EXTS = {".jpg", ".jpeg", ".png", ".webp", ".bmp", ".heic", ".heif", ".avif"}
 API_BASE = "https://generativelanguage.googleapis.com/v1beta"
 
+AI_TAG_GEN = "AI Gen"
+AI_TAG_SUS = "AI Sus"
+# High-confidence provenance / generator signatures in EXIF, XMP, PNG text chunks, or C2PA manifests
+_AI_META_PATTERNS = (
+    r"comfyui",
+    r"automatic1111",
+    r"stable[\s\-_]?diffusion",
+    r"\bsdxl\b",
+    r"\bmidjourney\b",
+    r"dall[\s\-_]?e",
+    r"adobe[\s\-_]?firefly",
+    r"\bfirefly\b",
+    r"\bnovelai\b",
+    r"\binvokeai\b",
+    r"\bfooocus\b",
+    r"\bflux\.1\b",
+    r"leonardo[\s\-_]?ai",
+    r"\bideogram\b",
+    r"\bimagen[\s\-_]?[0-9]\b",
+    r"trainedalgorithmicmedia",
+    r"compositewithtrainedalgorithmicmedia",
+    r"digital[\s\-_]?source[\s\-_]?type.{0,40}algorithmic",
+    r"negative prompt:",
+    r"steps:\s*\d+,\s*sampler:",
+    r"cfg scale:\s*\d+",
+    r"made with ai",
+    r"ai[\s\-_]?generated",
+)
+_AI_META_RE = re.compile("|".join(_AI_META_PATTERNS), re.IGNORECASE)
+_AI_DUP_TAGS = {
+    "ai gen", "ai-gen", "ai_gen", "aigen",
+    "ai sus", "ai-sus", "ai_sus", "aisus",
+    "ai-suspected", "ai suspected",
+}
+
 DEFAULT_CATEGORIES = "#nature,#anime,#art,#abstract,#cars,#architecture,#minimal,#tech,#amoled"
 CATEGORIES = [
     c.strip()
@@ -331,6 +366,106 @@ def to_rgb(img: Image.Image, bg: tuple[int, int, int] = (0, 0, 0)) -> Image.Imag
     return img.convert("RGB")
 
 
+def detect_ai_metadata(path: Path) -> str | None:
+    """
+    Inspect image metadata (PNG text chunks, EXIF, XMP, and C2PA/JUMBF bytes)
+    for high-confidence AI-generator provenance signatures.
+    Returns matched marker string if confident AI origin is found, else None.
+    """
+    blobs: list[str] = []
+    try:
+        with Image.open(path) as img:
+            info = getattr(img, "info", None) or {}
+            for strong_key in ("parameters", "prompt", "workflow", "Software"):
+                val = info.get(strong_key)
+                if not val:
+                    continue
+                s = str(val)
+                if strong_key == "parameters" and ("Steps:" in s or "Sampler:" in s or "Negative prompt:" in s):
+                    return f"png:{strong_key}"
+                if strong_key in ("prompt", "workflow") and ("class_type" in s or "KSampler" in s or "ckpt_name" in s):
+                    return f"png:{strong_key}"
+                blobs.append(s[:4000])
+            for k, v in info.items():
+                if k in ("icc_profile", "exif", "photoshop", "dpi", "jfif", "jfif_version", "jfif_unit", "jfif_density"):
+                    continue
+                if isinstance(v, (str, bytes)):
+                    s = v.decode("utf-8", errors="ignore") if isinstance(v, bytes) else v
+                    blobs.append(f"{k}:{s[:4000]}")
+            exif = img.getexif()
+            if exif:
+                for tag_id in (270, 305, 315, 33432, 37510):
+                    val = exif.get(tag_id)
+                    if val:
+                        s = val.decode("utf-8", errors="ignore") if isinstance(val, bytes) else str(val)
+                        blobs.append(s[:4000])
+    except Exception:
+        pass
+
+    try:
+        size = path.stat().st_size
+        with open(path, "rb") as f:
+            head = f.read(262144)
+            tail = b""
+            if size > 262144:
+                f.seek(max(262144, size - 131072))
+                tail = f.read(131072)
+        for chunk in (head, tail):
+            if b"c2pa" in chunk or b"xmp" in chunk.lower() or b"trainedAlgorithmic" in chunk or b"Midjourney" in chunk or b"ComfyUI" in chunk:
+                blobs.append(chunk.decode("latin-1", errors="ignore"))
+    except Exception:
+        pass
+
+    for blob in blobs:
+        m = _AI_META_RE.search(blob)
+        if m:
+            return m.group(0)[:40]
+    return None
+
+
+def apply_ai_tag(analysis: dict[str, Any], meta_hit: str | None) -> str | None:
+    """
+    Combine metadata provenance + Gemini vision `ai_check` into exact tags:
+    - "AI Gen": high-confidence metadata hit OR Gemini visual verdict == "gen"
+    - "AI Sus": medium-confidence Gemini visual verdict == "sus"
+    Returns applied tag ("AI Gen" | "AI Sus" | None).
+    """
+    raw_verdict = str(analysis.get("ai_check") or "").strip().lower()
+    if raw_verdict not in ("gen", "sus", "human"):
+        raw_verdict = "human"
+
+    if meta_hit:
+        verdict = "gen"
+        source = "metadata"
+    elif raw_verdict in ("gen", "sus"):
+        verdict = raw_verdict
+        source = "vision"
+    else:
+        verdict = "human"
+        source = "none"
+
+    analysis["ai_check"] = verdict
+    analysis["ai_source"] = source
+
+    raw_tags = analysis.get("tags") if isinstance(analysis.get("tags"), list) else []
+    cleaned = [
+        str(t).strip()
+        for t in raw_tags
+        if str(t).strip() and str(t).strip().lower() not in _AI_DUP_TAGS
+    ]
+
+    applied: str | None = None
+    if verdict == "gen":
+        applied = AI_TAG_GEN
+        cleaned.insert(0, AI_TAG_GEN)
+    elif verdict == "sus":
+        applied = AI_TAG_SUS
+        cleaned.insert(0, AI_TAG_SUS)
+
+    analysis["tags"] = cleaned
+    return applied
+
+
 def prepare_analysis_jpeg_b64(path: Path, max_px: int, quality: int) -> str:
     with Image.open(path) as img:
         img = ImageOps.exif_transpose(img)
@@ -572,6 +707,7 @@ For EVERY image:
   "objects": ["prominent visible objects"],
   "textures": ["1-4 from: smooth, rough, metallic, fabric, glass, wood, stone, plastic, fur, skin, water, fire, clouds, grass, concrete, brick, leather"],
   "type": "character-portrait | full-body-character | multiple-characters | landscape | still-life | abstract-art | vehicle | animal | food | architecture | nature | technology | weapon | clothing | accessories",
+  "ai_check": "gen | sus | human (Be conservative to avoid false accusations: use 'gen' ONLY for unmistakable AI-generated tells like extra/fused fingers, gibberish text, melted anatomy/geometry, or blatant Midjourney/Flux/SD glossy synthetic style; use 'sus' when lighting/smoothness/symmetry/details look plausibly AI-generated but uncertain; use 'human' for real photos, official anime/game/manga art, crisp hand-crafted illustrations, minimalist/vector graphics, or when unsure.)",
   "tags": ["10-15 specific searchable tags"]
 }}
 
@@ -877,6 +1013,8 @@ def run_pipeline(args: argparse.Namespace) -> None:
                     base_candidate = path.stem if args.no_rename else analysis.get("suggested_filename", path.stem)
                     final_name = reserve_unique_name(base_candidate, used_names)
                     analysis["suggested_filename"] = final_name
+                    meta_hit = detect_ai_metadata(path)
+                    apply_ai_tag(analysis, meta_hit)
                     write_jobs.append((path, digest, final_name, analysis))
 
                 def _encode(job: tuple[Path, str, str, dict[str, Any]]):
@@ -932,7 +1070,9 @@ def run_pipeline(args: argparse.Namespace) -> None:
                         ),
                     )
                     succeeded += 1
-                    print(f"  + {final_name} ({cat}, {w}x{h} {res} {orient}) <- {path.name}")
+                    ai_tags = analysis.get("tags") or []
+                    ai_note = f" [{ai_tags[0]}:{analysis.get('ai_source', 'vision')}]" if ai_tags and ai_tags[0] in (AI_TAG_GEN, AI_TAG_SUS) else ""
+                    print(f"  + {final_name} ({cat}, {w}x{h} {res} {orient}){ai_note} <- {path.name}")
 
                     if args.delete_source:
                         try:
